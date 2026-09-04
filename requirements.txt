@@ -1,0 +1,29 @@
+# core
+torch>=2.4
+torchvision>=0.19
+numpy<2.0
+pillow>=10.0
+opencv-python>=4.9
+scikit-learn>=1.4
+scikit-image>=0.22
+scipy>=1.11
+pandas>=2.0
+matplotlib>=3.8
+tqdm
+pyyaml
+
+# face landmarks for morph generation
+# pinned exactly (not >=): mediapipe 1.0 dropped the classic mp.solutions.face_mesh
+# API this project uses, and its replacement (FaceLandmarker) crashes on this
+# machine's GPU delegate -- see src/data/landmarks.py for the full story.
+mediapipe==0.10.21
+dlib-bin  ; platform_system != "Darwin"
+
+# backbones
+timm>=1.0
+
+# StyleGAN2 morph branch (inference only)
+ninja
+
+# dev
+pytest>=8.0
