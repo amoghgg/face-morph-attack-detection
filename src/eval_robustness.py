@@ -36,6 +36,7 @@ from src.data.dataset import build_item_lists, load_manifest_and_splits, preproc
 from src.data.robustness import jpeg_compress, resize_round_trip
 from src.metrics import compute_deer
 from src.models.handcrafted import extract_features
+from src.seeding import set_seed
 from src.train import DEVICE, train as train_cnn
 
 JPEG_QUALITIES = [90, 70, 50, 30, 10]
@@ -76,16 +77,31 @@ def _train_svm(train_items: list[tuple]) -> SVC:
     return svm
 
 
-def main() -> None:
+def main(seeds: tuple[int, ...] = (0, 1, 2)) -> None:
+    """Run the degradation ladder, training the CNN once per seed.
+
+    Why several seeds: the CNN's only trainable part is a freshly initialised
+    1,281-parameter head, so a single run samples one random starting point.
+    Earlier single-run numbers drifted 6.1% -> 8.0% D-EER on clean data with
+    no code change, which is larger than several of the effects this table is
+    meant to show. Reporting mean +- spread over seeds says how much of a gap
+    is real and how much is the coin landing differently.
+
+    The SVM is trained once, not per seed: LBP extraction is deterministic and
+    SVC's fit has no stochastic component here, so re-running it would produce
+    identical numbers and only cost time.
+    """
     rows, split_of = load_manifest_and_splits()
     train_items, test_items = build_item_lists(rows, split_of)
     y_test = np.array([label for _, label, _ in test_items])
 
-    print(f"=== training LBP+SVM on {len(train_items)} clean train items ===")
+    print(f"=== training LBP+SVM on {len(train_items)} clean train items (deterministic, once) ===")
     svm = _train_svm(train_items)
 
-    print("\n=== training CNN (reuses src/train.py -- prints its own clean-data report) ===")
-    cnn = train_cnn()
+    models = []
+    for seed in seeds:
+        print(f"\n=== training CNN, seed {seed} ===")
+        models.append(train_cnn(seed=seed, report=False))
 
     perturbations = (
         [("clean", None)]
@@ -93,26 +109,54 @@ def main() -> None:
         + [(f"resize_{s}", (lambda img, s=s: resize_round_trip(img, s))) for s in RESIZE_SCALES]
     )
 
-    deer_by_model = {"svm": {}, "cnn": {}}
+    svm_deer: dict[str, float] = {}
+    cnn_deer: dict[str, list[float]] = {}
+
+    # One pass over the images per condition, shared by both models and every
+    # seed: reading and perturbing 1,174 images is the expensive part, and
+    # doing it once per model per seed would multiply that cost for nothing.
     for name, perturb in perturbations:
-        svm_scores = _svm_scores(svm, test_items, perturb, desc=f"SVM {name}")
-        cnn_scores = _cnn_scores(cnn, test_items, perturb, desc=f"CNN {name}")
-        deer_by_model["svm"][name] = compute_deer(svm_scores[y_test == 0], svm_scores[y_test == 1])
-        deer_by_model["cnn"][name] = compute_deer(cnn_scores[y_test == 0], cnn_scores[y_test == 1])
+        features, per_seed_scores = [], [[] for _ in models]
+        for item in tqdm(test_items, desc=f"{name:<12}"):
+            image = cv2.imread(str(item[0]))
+            if perturb is not None:
+                image = perturb(image)
+            features.append(extract_features(image))
+            tensor = preprocess_bgr(image, augment=False).unsqueeze(0).to(DEVICE)
+            with torch.no_grad():
+                for i, model in enumerate(models):
+                    per_seed_scores[i].append(model(tensor).item())
 
-    print(f"\n=== D-EER across the degradation ladder ({len(test_items)} test items, {int((y_test == 1).sum())} attacks) ===")
-    print(f"{'condition':<12} {'LBP+SVM':>10} {'CNN':>10}")
+        s_scores = svm.decision_function(np.stack(features))
+        svm_deer[name] = compute_deer(s_scores[y_test == 0], s_scores[y_test == 1])
+        cnn_deer[name] = [
+            compute_deer(np.array(sc)[y_test == 0], np.array(sc)[y_test == 1])
+            for sc in per_seed_scores
+        ]
+
+    n_att = int((y_test == 1).sum())
+    print(f"\n=== D-EER across the degradation ladder ({len(test_items)} test items, {n_att} attacks) ===")
+    print(f"CNN reported as mean +- sample std over seeds {list(seeds)}\n")
+    print(f"{'condition':<12} {'LBP+SVM':>10} {'CNN (mean)':>12} {'+- std':>8} {'range':>14}")
     for name, _ in perturbations:
-        svm_deer = deer_by_model["svm"][name] * 100
-        cnn_deer = deer_by_model["cnn"][name] * 100
-        print(f"{name:<12} {svm_deer:>9.1f}% {cnn_deer:>9.1f}%")
+        vals = np.array(cnn_deer[name]) * 100
+        print(f"{name:<12} {svm_deer[name]*100:>9.1f}% {vals.mean():>11.1f}% "
+              f"{vals.std(ddof=1):>7.1f} {vals.min():>6.1f}-{vals.max():<6.1f}")
 
-    svm_clean, cnn_clean = deer_by_model["svm"]["clean"], deer_by_model["cnn"]["clean"]
-    svm_worst = max(v for k, v in deer_by_model["svm"].items() if k != "clean")
-    cnn_worst = max(v for k, v in deer_by_model["cnn"].items() if k != "clean")
-    print(f"\nLBP+SVM: {svm_clean*100:.1f}% clean -> {svm_worst*100:.1f}% worst-case (+{(svm_worst-svm_clean)*100:.1f}pp)")
-    print(f"CNN:     {cnn_clean*100:.1f}% clean -> {cnn_worst*100:.1f}% worst-case (+{(cnn_worst-cnn_clean)*100:.1f}pp)")
+    clean_spread = (max(cnn_deer["clean"]) - min(cnn_deer["clean"])) * 100
+    print(f"\nCNN clean-data spread across seeds: {clean_spread:.1f}pp "
+          f"-- any gap smaller than this is not evidence of anything.")
+
+    svm_worst = max(v for k, v in svm_deer.items() if k != "clean")
+    cnn_worst = max(np.mean(v) for k, v in cnn_deer.items() if k != "clean")
+    print(f"LBP+SVM: {svm_deer['clean']*100:.1f}% clean -> {svm_worst*100:.1f}% worst-case")
+    print(f"CNN:     {np.mean(cnn_deer['clean'])*100:.1f}% clean -> {cnn_worst*100:.1f}% worst-case (seed means)")
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2],
+                        help="CNN training seeds; results are reported as mean +- std across them")
+    main(seeds=tuple(parser.parse_args().seeds))

@@ -64,22 +64,53 @@ Both import the same item lists and the same reporting code, so the comparison i
 
 ## Findings
 
-**The generalisation gap is mechanism-shaped.** LBP+SVM trained only on our landmark morphs, tested
-on five unseen generators: overall D-EER 4.8%, but StyleGAN 12.9% (BPCER@APCER=5% → 37.1%). Four of
-those five generators are *landmark-warp based — the same mechanism we trained on*. The one that is
-architecturally different, StyleGAN's GAN re-synthesis, is where it falls apart.
+All CNN numbers below are **mean ± sample standard deviation over 3 training seeds**
+(`python -m src.eval_robustness --seeds 0 1 2`). The SVM is deterministic and runs once.
 
-> The defensible claim is **not** "4.8% D-EER, good generalisation." It is: generalises within the
-> warp family, still struggles against generative morphs.
+```
+condition       LBP+SVM   CNN (mean)   ± std        range
+clean              5.5%         4.8%     1.1    3.5 – 5.4
+jpeg_q90           4.4%        10.5%     3.0    7.1 – 12.5
+jpeg_q70          22.8%        56.8%     7.3   48.7 – 62.8
+jpeg_q50          54.2%        58.3%     6.6   52.7 – 65.5
+jpeg_q30          77.7%        58.2%     7.2   53.7 – 66.5
+jpeg_q10          77.2%        59.3%     3.1   57.1 – 62.8
+resize_0.75       84.3%        54.5%    10.7   42.2 – 61.9
+resize_0.5        89.2%        73.4%     4.7   68.3 – 77.6
+resize_0.25       82.5%        56.9%    15.1   40.7 – 70.5
+```
 
-**The CNN's weakness was data starvation, not architecture.** Scaling 355 → 2,669 training images
-moved the CNN's overall D-EER 16.1% → 6.1% and StyleGAN 20.8% → 11.5%, while the LBP baseline barely
-moved. But note what that achieved: the CNN **tied** a 1970s texture technique. It has not beaten it.
+**The noise floor is 2.0 points** (CNN clean-data spread across seeds). Nothing smaller than
+that is a result.
 
-**Compression hurts both models more than generator choice does.** Trained clean, re-scored under a
-JPEG and resize ladder, both degrade substantially further under compression than under a change of
-morph generator. Mechanistically this fits: LBP is a high-frequency differencing operator, and
-discarding high-frequency content is exactly what JPEG is designed to do.
+**A D-EER of 50% is a coin flip**, and that reorganises the table. Every row from `jpeg_q70`
+downward sits above 50% *for both models* — they are not degraded, they are destroyed, and
+comparing 58% against 78% is comparing two systems that have stopped working. An earlier
+single-run version of this study read those rows as "the CNN pulls ahead under severe
+degradation." **That claim does not survive multi-seed evaluation** and has been withdrawn;
+`resize_0.25` alone swings from 40.7% to 70.5% depending only on the training seed.
+
+Two rows carry information:
+
+- **Clean: 4.8% ± 1.1 vs 5.5%.** The apparent 0.7-point CNN advantage is well inside the
+  2.0-point noise floor. **They tie.** A frozen-backbone modern CNN matches a 1990s texture
+  descriptor on this task.
+- **jpeg_q90: 10.5% ± 3.0 vs 4.4%.** Here the CNN is reproducibly **worse** — its best seed
+  (7.1%) still trails the SVM. Quality-90 JPEG is compression a human eye cannot detect, and
+  it more than doubles the CNN's error while the classical method is unaffected.
+
+> **Headline:** on clean data a frozen-backbone CNN merely matches a 1990s texture baseline,
+> and under compression too mild to see it is measurably worse. Beyond that both collapse
+> below usefulness.
+
+### Why the CNN may be handicapped
+
+Source images are **1350×1350**; both models see **224×224** after alignment. **97.2% of the
+pixels are discarded before either detector looks.** Morph artifacts are high-frequency — faint
+smoothing in skin texture — and high-frequency detail is exactly what downsampling destroys
+first, and exactly what JPEG destroys first. Whether standard face preprocessing is removing the
+evidence before detection begins is an open question this project has not yet tested. See
+`docs/resolution-experiment.md`.
 
 ## Three bugs caught by suspecting good news
 
@@ -107,9 +138,14 @@ confound as bug #2. DigiFace is restricted to attack-side source material only.
   training mechanism.
 - The CNN has tied, not beaten, the classical baseline — and it is a frozen backbone with 1,281
   trainable parameters, not a real fine-tune.
-- **The robustness numbers carry an asterisk:** `_augment()` in `dataset.py` is unseeded, and the
-  CNN's clean D-EER moved 6.1% → 8.0% across runs on identical code and data. The robustness
-  cross-study needs re-running 2–3× seeded before any of it is quoted as settled.
+- **Run-to-run variance is now measured, not ignored.** It used to be neither: three separate
+  RNGs went unseeded (the classifier head's weight init, the DataLoader shuffle, and
+  `_augment()`), so clean D-EER wandered 6.1% → 8.0% with no code change. `src/seeding.py` pins
+  all three, and results are reported over three seeds with the spread shown. The noise floor is
+  2.0 points, and it is printed alongside every table so no one can quote a difference smaller
+  than it.
+- **Three seeds is few.** The spread is a rough estimate, not a confidence interval, and the
+  wider rows (`resize_0.25`, ±15.1) would need many more runs to characterise properly.
 - Print-scan is *simulated* (JPEG ladder + resize round-trip), not real printed-and-scanned photos.
 - Every result is a first pass on substitute data. No SMDD-scale training run has happened.
 

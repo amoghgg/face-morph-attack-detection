@@ -23,6 +23,7 @@ from torch.utils.data import DataLoader
 from src.data.dataset import MorphDataset, build_item_lists, load_manifest_and_splits
 from src.eval import report_by_source
 from src.models.backbones import build_model
+from src.seeding import set_seed
 
 DEVICE = "mps" if torch.backends.mps.is_available() else "cpu"
 
@@ -60,7 +61,13 @@ def train(
     val_fraction: float = 0.15,
     freeze_backbone: bool = True,
     seed: int = 0,
+    report: bool = True,
 ):
+    # Pin every RNG before anything random happens: the classifier head's
+    # weight init, the DataLoader's shuffle order and _augment()'s draws all
+    # come from global RNGs that `seed` never used to reach. See src/seeding.py.
+    set_seed(seed)
+
     rows, split_of = load_manifest_and_splits()
     train_items, test_items = build_item_lists(rows, split_of)
     fit_items, val_items = _split_off_validation(train_items, val_fraction, seed)
@@ -115,7 +122,8 @@ def train(
             labels_all.append(label.item())
             sources_all.append(test_items[i][2])
 
-    report_by_source(np.array(scores), np.array(labels_all), sources_all)
+    if report:
+        report_by_source(np.array(scores), np.array(labels_all), sources_all)
     return model
 
 
