@@ -77,7 +77,7 @@ def _train_svm(train_items: list[tuple]) -> SVC:
     return svm
 
 
-def main(seeds: tuple[int, ...] = (0, 1, 2)) -> None:
+def main(seeds: tuple[int, ...] = (0, 1, 2), only: tuple[str, ...] | None = None) -> None:
     """Run the degradation ladder, training the CNN once per seed.
 
     Why several seeds: the CNN's only trainable part is a freshly initialised
@@ -108,6 +108,16 @@ def main(seeds: tuple[int, ...] = (0, 1, 2)) -> None:
         + [(f"jpeg_q{q}", (lambda img, q=q: jpeg_compress(img, q))) for q in JPEG_QUALITIES]
         + [(f"resize_{s}", (lambda img, s=s: resize_round_trip(img, s))) for s in RESIZE_SCALES]
     )
+
+    if only:
+        # The resolution experiment runs 'clean' and 'jpeg_q90' only: every other
+        # row of the ladder sits above 50% D-EER (chance) for both models, so it
+        # carries no information and costs 4.5x to produce. See
+        # docs/resolution-experiment.md, "Controls".
+        perturbations = [p for p in perturbations if p[0] in only]
+        missing = set(only) - {p[0] for p in perturbations}
+        if missing:
+            raise SystemExit(f"unknown condition(s): {sorted(missing)}")
 
     svm_deer: dict[str, float] = {}
     cnn_deer: dict[str, list[float]] = {}
@@ -159,4 +169,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2],
                         help="CNN training seeds; results are reported as mean +- std across them")
-    main(seeds=tuple(parser.parse_args().seeds))
+    parser.add_argument("--conditions", type=str, nargs="+", default=None,
+                        help="restrict the ladder to these conditions, e.g. clean jpeg_q90")
+    args = parser.parse_args()
+    main(seeds=tuple(args.seeds), only=tuple(args.conditions) if args.conditions else None)
