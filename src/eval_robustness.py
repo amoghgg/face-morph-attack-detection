@@ -38,6 +38,7 @@ from src.metrics import compute_deer
 from src.models.handcrafted import extract_features
 from src.seeding import set_seed
 from src.train import DEVICE, train as train_cnn
+from src.train_probe import train_probe
 
 JPEG_QUALITIES = [90, 70, 50, 30, 10]
 RESIZE_SCALES = [0.75, 0.5, 0.25]
@@ -77,7 +78,8 @@ def _train_svm(train_items: list[tuple]) -> SVC:
     return svm
 
 
-def main(seeds: tuple[int, ...] = (0, 1, 2), only: tuple[str, ...] | None = None) -> None:
+def main(seeds: tuple[int, ...] = (0, 1, 2), only: tuple[str, ...] | None = None,
+         probe: bool = False) -> None:
     """Run the degradation ladder, training the CNN once per seed.
 
     Why several seeds: the CNN's only trainable part is a freshly initialised
@@ -101,7 +103,8 @@ def main(seeds: tuple[int, ...] = (0, 1, 2), only: tuple[str, ...] | None = None
     models = []
     for seed in seeds:
         print(f"\n=== training CNN, seed {seed} ===")
-        models.append(train_cnn(seed=seed, report=False))
+        models.append(train_probe(seed=seed, report=False) if probe
+                      else train_cnn(seed=seed, report=False))
 
     perturbations = (
         [("clean", None)]
@@ -171,5 +174,9 @@ if __name__ == "__main__":
                         help="CNN training seeds; results are reported as mean +- std across them")
     parser.add_argument("--conditions", type=str, nargs="+", default=None,
                         help="restrict the ladder to these conditions, e.g. clean jpeg_q90")
+    parser.add_argument("--probe", action="store_true",
+                        help="train the head on cached frozen features (src/train_probe.py) "
+                             "instead of recomputing the backbone every epoch")
     args = parser.parse_args()
-    main(seeds=tuple(args.seeds), only=tuple(args.conditions) if args.conditions else None)
+    main(seeds=tuple(args.seeds), only=tuple(args.conditions) if args.conditions else None,
+         probe=args.probe)

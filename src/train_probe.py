@@ -25,9 +25,10 @@ from src.train import DEVICE, _split_off_validation
 
 
 def train_probe(
-    epochs: int = 300,
+    epochs: int = 30,
     lr: float = 1e-3,
-    patience: int = 20,
+    batch_size: int = 16,
+    patience: int = 5,
     val_fraction: float = 0.15,
     seed: int = 0,
     variants_fn=flip_brightness_variants,
@@ -56,27 +57,39 @@ def train_probe(
     optimizer = torch.optim.Adam(head.parameters(), lr=lr)
     criterion = torch.nn.BCEWithLogitsLoss()
 
+    # Minibatch, not full-batch. The first version of this took ONE full-batch
+    # step per epoch and reached 22.0% clean D-EER against the eager path's 4.8%
+    # -- identical features fed through a different optimisation schedule is a
+    # different model, and the forward-pass equivalence check did not catch it.
+    # Match the eager trainer: batch 16, shuffled each epoch, same patience.
+    n = len(x_fit)
     best_val, best_state, stale = float("inf"), None, 0
     for epoch in range(1, epochs + 1):
         head.train()
-        optimizer.zero_grad()
-        loss = criterion(head(x_fit).squeeze(1), y_fit)
-        loss.backward()
-        optimizer.step()
+        order = torch.randperm(n, device=DEVICE)
+        total = 0.0
+        for start in range(0, n, batch_size):
+            idx = order[start:start + batch_size]
+            optimizer.zero_grad()
+            loss = criterion(head(x_fit[idx]).squeeze(1), y_fit[idx])
+            loss.backward()
+            optimizer.step()
+            total += loss.item() * len(idx)
 
         head.eval()
         with torch.no_grad():
             val_loss = criterion(head(x_val).squeeze(1), y_val).item()
 
-        if val_loss < best_val - 1e-5:
+        if val_loss < best_val - 1e-4:
             best_val, stale = val_loss, 0
             best_state = {k: v.detach().clone() for k, v in head.state_dict().items()}
         else:
             stale += 1
             if stale >= patience:
+                print(f"  early stop at epoch {epoch}")
                 break
-        if epoch % 50 == 0:
-            print(f"  epoch {epoch:3d}  fit {loss.item():.4f}  val {val_loss:.4f}")
+        if epoch % 5 == 0:
+            print(f"  epoch {epoch:3d}  fit {total/n:.4f}  val {val_loss:.4f}")
 
     head.load_state_dict(best_state)
     print(f"  probe fitted, best val loss {best_val:.4f} (epoch budget {epochs}, patience {patience})")
