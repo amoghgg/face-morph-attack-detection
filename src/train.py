@@ -20,20 +20,13 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from src.data.dataset import MorphDataset, build_item_lists, load_manifest_and_splits
+from src.data.dataset import (MorphDataset, build_item_lists, load_manifest_and_splits,
+                              split_off_validation, subjects_by_path)
 from src.eval import report_by_source
 from src.models.backbones import build_model
 from src.seeding import set_seed
 
 DEVICE = "mps" if torch.backends.mps.is_available() else "cpu"
-
-
-def _split_off_validation(train_items: list[tuple], val_fraction: float, seed: int) -> tuple[list[tuple], list[tuple]]:
-    rng = np.random.default_rng(seed)
-    indices = rng.permutation(len(train_items))
-    n_val = max(1, int(len(train_items) * val_fraction))
-    val_idx, fit_idx = indices[:n_val], indices[n_val:]
-    return [train_items[i] for i in fit_idx], [train_items[i] for i in val_idx]
 
 
 def _run_epoch(model, loader, criterion, optimizer=None) -> float:
@@ -70,7 +63,7 @@ def train(
 
     rows, split_of = load_manifest_and_splits()
     train_items, test_items = build_item_lists(rows, split_of)
-    fit_items, val_items = _split_off_validation(train_items, val_fraction, seed)
+    fit_items, val_items = split_off_validation(train_items, subjects_by_path(rows), val_fraction, seed)
 
     fit_loader = DataLoader(MorphDataset(fit_items, augment=True), batch_size=batch_size, shuffle=True)
     val_loader = DataLoader(MorphDataset(val_items, augment=False), batch_size=batch_size, shuffle=False)

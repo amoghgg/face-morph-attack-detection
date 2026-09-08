@@ -21,7 +21,8 @@ from src.eval import report_by_source
 from src.features import cache_pooled_features, flip_brightness_variants, identity_variant
 from src.models.backbones import build_model
 from src.seeding import set_seed
-from src.train import DEVICE, _split_off_validation
+from src.data.dataset import split_off_validation, subjects_by_path
+from src.train import DEVICE
 
 
 def train_probe(
@@ -38,7 +39,7 @@ def train_probe(
 
     rows, split_of = load_manifest_and_splits()
     train_items, test_items = build_item_lists(rows, split_of)
-    fit_items, val_items = _split_off_validation(train_items, val_fraction, seed)
+    fit_items, val_items = split_off_validation(train_items, subjects_by_path(rows), val_fraction, seed)
 
     model = build_model(pretrained=True).to(DEVICE)
     for name, param in model.named_parameters():

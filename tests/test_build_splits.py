@@ -136,3 +136,35 @@ def test_train_subject_pairs_deterministic():
 def test_train_subject_pairs_rejects_fewer_than_two_subjects():
     with pytest.raises(ValueError):
         train_subject_pairs(["001"], k=3)
+
+
+def test_validation_split_is_subject_disjoint():
+    """Regression: the validation split used to permute ITEMS, so a morph of
+    (A,B) could sit in fit while a morph of (A,C) sat in validation. Validation
+    then saturated -- five SVM configs tied at 0.00% D-EER and could not be
+    ranked -- and the CNN's early stopping watched a signal that no longer
+    tracked test performance."""
+    from pathlib import Path
+
+    from src.data.dataset import split_off_validation
+
+    items = [
+        (Path("a_b.jpg"), 1), (Path("a_c.jpg"), 1), (Path("b_c.jpg"), 1),
+        (Path("a.jpg"), 0), (Path("b.jpg"), 0), (Path("c.jpg"), 0),
+        (Path("d.jpg"), 0), (Path("d_e.jpg"), 1), (Path("e.jpg"), 0),
+    ]
+    subjects_of = {
+        Path("a_b.jpg"): frozenset({"a", "b"}), Path("a_c.jpg"): frozenset({"a", "c"}),
+        Path("b_c.jpg"): frozenset({"b", "c"}), Path("d_e.jpg"): frozenset({"d", "e"}),
+        Path("a.jpg"): frozenset({"a"}), Path("b.jpg"): frozenset({"b"}),
+        Path("c.jpg"): frozenset({"c"}), Path("d.jpg"): frozenset({"d"}),
+        Path("e.jpg"): frozenset({"e"}),
+    }
+
+    for seed in range(8):
+        fit, val = split_off_validation(items, subjects_of, val_fraction=0.4, seed=seed)
+        fit_subjects = {s for i in fit for s in subjects_of[i[0]]}
+        val_subjects = {s for i in val for s in subjects_of[i[0]]}
+        assert not (fit_subjects & val_subjects), (
+            f"seed {seed}: subjects {fit_subjects & val_subjects} appear on both sides"
+        )

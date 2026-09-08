@@ -30,7 +30,7 @@ from tqdm import tqdm
 from src.data.dataset import build_item_lists, load_manifest_and_splits
 from src.metrics import compute_deer
 from src.models.handcrafted import extract_features
-from src.train import _split_off_validation
+from src.data.dataset import split_off_validation, subjects_by_path
 
 SVM_GRID = [(c, g) for c in (0.1, 1.0, 10.0, 100.0) for g in ("scale", 0.01, 0.1)]
 CNN_LR_GRID = (1e-4, 3e-4, 1e-3, 3e-3)
@@ -43,7 +43,7 @@ def _deer(scores: np.ndarray, labels: np.ndarray) -> float:
 def tune_svm(seed: int = 0, val_fraction: float = 0.15):
     rows, split_of = load_manifest_and_splits()
     train_items, _ = build_item_lists(rows, split_of)
-    fit_items, val_items = _split_off_validation(train_items, val_fraction, seed)
+    fit_items, val_items = split_off_validation(train_items, subjects_by_path(rows), val_fraction, seed)
 
     def feats(items, desc):
         return np.stack([extract_features(cv2.imread(str(p))) for p, _ in tqdm(items, desc=desc)])
