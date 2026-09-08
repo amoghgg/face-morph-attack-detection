@@ -88,7 +88,16 @@ def train(
         print(f"backbone frozen: training {trainable:,} / {total:,} parameters")
 
     optimizer = torch.optim.Adam([p for p in model.parameters() if p.requires_grad], lr=lr)
-    criterion = torch.nn.BCEWithLogitsLoss()
+    # The SVM baseline is built with class_weight="balanced"; without a matching
+    # pos_weight here the two models were being trained under different treatments
+    # of a 2.71:1 imbalance, which makes "they tie" a claim about the setup rather
+    # than about the models. pos_weight = n_negative / n_positive is the direct
+    # analogue of sklearn's balanced weighting.
+    n_pos = sum(1 for item in fit_items if item[1] == 1)
+    n_neg = len(fit_items) - n_pos
+    pos_weight = torch.tensor(n_neg / max(n_pos, 1), device=DEVICE)
+    criterion = torch.nn.BCEWithLogitsLoss(pos_weight=pos_weight)
+    print(f"class balance: {n_neg} bona fide / {n_pos} attack -> pos_weight {pos_weight.item():.4f}")
 
     best_val_loss = float("inf")
     best_state = None
